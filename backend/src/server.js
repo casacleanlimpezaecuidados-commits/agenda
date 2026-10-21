@@ -2,7 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const { initializeDatabase, connectDatabase } = require('./config/database');
+const { initializeDatabase } = require('./config/database');
 const { startAutoCloseCron } = require('./config/cron');
 
 // Import Routes
@@ -12,7 +12,7 @@ const employeeRoutes = require('./routes/employeeRoutes');
 const scheduleRoutes = require('./routes/scheduleRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const historyRoutes = require('./routes/historyRoutes');
-const userRoutes = require('./routes/userRoutes');
+const userRoutes = require('./routes/userRoutes'); // <--- IMPORTANTE
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -36,7 +36,7 @@ app.use('/api/employees', employeeRoutes);
 app.use('/api/schedules', scheduleRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/history', historyRoutes);
-app.use('/api/users', userRoutes);
+app.use('/api/users', userRoutes); // <--- ROTA ADICIONADA AQUI
 
 // Health check
 app.get('/api/health', (req, res) => {
