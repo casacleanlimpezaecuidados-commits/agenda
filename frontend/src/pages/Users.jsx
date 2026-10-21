@@ -60,7 +60,9 @@ export default function UsersPage() {
     try {
       setLoading(true);
       const response = await api.get('/users');
-      setUsers(response.data);
+      // Ordenar por nome
+      const sorted = response.data.sort((a, b) => a.name.localeCompare(b.name));
+      setUsers(sorted);
     } catch (error) {
       showNotification('Erro ao carregar usuários', 'error');
     } finally {

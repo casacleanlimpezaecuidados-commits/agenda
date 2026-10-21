@@ -4,7 +4,7 @@ const { User, History } = require('../config/database');
 const userController = {
   async list(req, res) {
     try {
-      const users = await User.find().sort({ created_at: -1 });
+      const users = await User.find().sort({ name: 1 });
       // Não enviar senha na resposta
       const safeUsers = users.map(u => {
         const userObj = u.toObject();
