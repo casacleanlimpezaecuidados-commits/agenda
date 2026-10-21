@@ -8,19 +8,13 @@ import {
   User,
   Calendar,
   Building2,
-  MapPin,
-  Phone,
   ChevronDown,
   X,
   RefreshCw,
-  Eye,
   GitBranch,
   Edit3,
   Plus,
   Trash2,
-  CheckCircle2,
-  AlertTriangle,
-  UserX,
   Users,
 } from 'lucide-react';
 
@@ -104,7 +98,6 @@ export default function HistoryPage() {
   const [groupedHistory, setGroupedHistory] = useState({});
   const [loading, setLoading] = useState(true);
   const [selectedAction, setSelectedAction] = useState('');
-  const [selectedUser, setSelectedUser] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -124,10 +117,17 @@ export default function HistoryPage() {
       if (endDate) params.end_date = endDate;
       
       const response = await api.get('/history', { params });
-      setHistory(response.data.history || []);
+      
+      // PROTEÇÃO EXTRA: Garantir que os dados vindos do backend sejam um array válido
+      const historyData = response.data.history || response.data || [];
+      const safeHistory = Array.isArray(historyData) ? historyData : [];
+      
+      setHistory(safeHistory);
       setGroupedHistory(response.data.grouped || {});
     } catch (error) {
       console.error('Erro ao carregar histórico:', error);
+      setHistory([]);
+      setGroupedHistory({});
     } finally {
       setLoading(false);
     }
@@ -135,13 +135,13 @@ export default function HistoryPage() {
 
   const clearFilters = () => {
     setSelectedAction('');
-    setSelectedUser('');
     setStartDate('');
     setEndDate('');
     loadHistory();
   };
 
   const getActionInfo = (action) => {
+    if (!action) return { icon: Clock, color: 'text-gray-500 bg-gray-50 border-gray-200', label: 'Ação', category: 'Outros' };
     return actionConfig[action] || {
       icon: Clock,
       color: 'text-gray-500 bg-gray-50 border-gray-200',
@@ -151,6 +151,7 @@ export default function HistoryPage() {
   };
 
   const formatDateTime = (timestamp) => {
+    if (!timestamp) return '-';
     return new Date(timestamp).toLocaleString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
@@ -161,31 +162,10 @@ export default function HistoryPage() {
     });
   };
 
-  const formatDate = (timestamp) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const diffMs = now - date;
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
+  // PROTEÇÃO EXTRA: Filtrar ações válidas antes de montar o select
+  const uniqueActions = [...new Set(history.map(h => h.action))].filter(Boolean);
 
-    if (diffMins < 1) return 'Agora mesmo';
-    if (diffMins < 60) return `${diffMins} min atrás`;
-    if (diffHours < 24) return `${diffHours}h atrás`;
-    if (diffDays < 7) return `${diffDays}d atrás`;
-    
-    return date.toLocaleDateString('pt-BR', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
-
-  const uniqueActions = [...new Set(history.map(h => h.action))];
-  const uniqueUsers = [...new Set(history.map(h => h.user_name))].filter(Boolean);
-
-  // Agrupar por data
+  // Agrupar por data (protegido)
   const dates = Object.keys(groupedHistory).sort().reverse();
 
   return (
@@ -290,19 +270,19 @@ export default function HistoryPage() {
         <div className="card-premium p-4 bg-gradient-to-br from-success/5 to-white">
           <p className="text-sm text-gray-500">Criações</p>
           <p className="text-2xl font-bold text-success">
-            {history.filter(h => h.action.includes('criou')).length}
+            {history.filter(h => h.action && h.action.includes('criou')).length}
           </p>
         </div>
         <div className="card-premium p-4 bg-gradient-to-br from-warning/5 to-white">
           <p className="text-sm text-gray-500">Alterações</p>
           <p className="text-2xl font-bold text-warning">
-            {history.filter(h => h.action.includes('alterou') || h.action.includes('atualizou')).length}
+            {history.filter(h => h.action && (h.action.includes('alterou') || h.action.includes('atualizou'))).length}
           </p>
         </div>
         <div className="card-premium p-4 bg-gradient-to-br from-danger/5 to-white">
           <p className="text-sm text-gray-500">Remoções</p>
           <p className="text-2xl font-bold text-danger">
-            {history.filter(h => h.action.includes('removeu') || h.action.includes('desativou')).length}
+            {history.filter(h => h.action && (h.action.includes('removeu') || h.action.includes('desativou'))).length}
           </p>
         </div>
       </div>
@@ -317,13 +297,12 @@ export default function HistoryPage() {
           <div className="space-y-8">
             {dates.map(date => (
               <div key={date}>
-                {/* Data */}
                 <div className="flex items-center gap-3 mb-4">
                   <div className="w-8 h-8 bg-primary-800 rounded-full flex items-center justify-center">
                     <Calendar className="w-4 h-4 text-white" />
                   </div>
                   <h3 className="text-lg font-bold text-gray-900">
-                    {new Date(date + 'T00:00:00').toLocaleDateString('pt-BR', {
+                    {new Date(date + 'T12:00:00').toLocaleDateString('pt-BR', {
                       weekday: 'long',
                       day: '2-digit',
                       month: 'long',
@@ -335,7 +314,6 @@ export default function HistoryPage() {
                   </span>
                 </div>
 
-                {/* Itens do dia */}
                 <div className="relative ml-4 pl-6 border-l-2 border-gray-100 space-y-4">
                   {groupedHistory[date].map((item, index) => {
                     const actionInfo = getActionInfo(item.action);
@@ -343,19 +321,16 @@ export default function HistoryPage() {
                     
                     return (
                       <div
-                        key={item.id || index}
+                        key={item._id || item.id || index}
                         className="relative animate-slide-up"
                         style={{ animationDelay: `${index * 30}ms` }}
                       >
-                        {/* Ponto na timeline */}
                         <div className={`absolute -left-[29px] top-2 w-4 h-4 rounded-full border-2 border-white ${actionInfo.color.split(' ')[1]} shadow-sm`} />
 
-                        {/* Card do item */}
                         <div 
                           className="bg-gray-50 rounded-xl p-4 hover:bg-gray-100/80 transition-colors cursor-pointer"
-                          onClick={() => setSelectedItem(selectedItem?.id === item.id ? null : item)}
+                          onClick={() => setSelectedItem(selectedItem?._id === item._id ? null : item)}
                         >
-                          {/* Cabeçalho */}
                           <div className="flex items-start justify-between mb-2">
                             <div className="flex items-center gap-3">
                               <div className={`p-2 rounded-lg border ${actionInfo.color}`}>
@@ -364,7 +339,7 @@ export default function HistoryPage() {
                               <div>
                                 <div className="flex items-center gap-2">
                                   <span className="font-semibold text-gray-900">
-                                    {item.user_name}
+                                    {item.user_name || 'Sistema'}
                                   </span>
                                   {item.user_role && (
                                     <span className="text-xs bg-gray-200 text-gray-600 px-2 py-0.5 rounded-full capitalize">
@@ -382,10 +357,8 @@ export default function HistoryPage() {
                             </span>
                           </div>
 
-                          {/* Detalhes expandidos */}
-                          {selectedItem?.id === item.id && (
+                          {selectedItem?._id === item._id && (
                             <div className="mt-3 pt-3 border-t border-gray-200 space-y-2 animate-slide-up">
-                              {/* Informações do agendamento */}
                               {item.schedule_date && (
                                 <div className="grid grid-cols-2 gap-2 text-sm">
                                   <div className="flex items-center gap-2 text-gray-600">
@@ -407,7 +380,6 @@ export default function HistoryPage() {
                                 </div>
                               )}
 
-                              {/* Valores alterados */}
                               {(item.old_value || item.new_value) && (
                                 <div className="flex items-start gap-3 bg-white rounded-lg p-3">
                                   {item.old_value && (
@@ -436,7 +408,6 @@ export default function HistoryPage() {
                                 </div>
                               )}
 
-                              {/* ID do agendamento */}
                               {item.schedule_id && (
                                 <p className="text-xs text-gray-400">
                                   Agendamento #{item.schedule_id}
@@ -445,8 +416,7 @@ export default function HistoryPage() {
                             </div>
                           )}
 
-                          {/* Resumo rápido (quando não expandido) */}
-                          {selectedItem?.id !== item.id && (item.old_value || item.new_value) && (
+                          {selectedItem?._id !== item._id && (item.old_value || item.new_value) && (
                             <p className="text-xs text-gray-500 mt-1 truncate">
                               {item.old_value && `${item.old_value} → `}
                               {item.new_value}
