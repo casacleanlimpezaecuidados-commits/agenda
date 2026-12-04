@@ -829,7 +829,7 @@ export default function Schedule() {
           )}
           <div><label className="label-premium">Encerrar a partir de *</label><input type="date" value={endServiceData.end_date} min={todayBR()} onChange={(e) => setEndServiceData({ ...endServiceData, end_date: e.target.value })} className="input-premium" required /></div>
           <div className="bg-amber-50 p-3 rounded-xl text-xs text-amber-700 flex items-start gap-2"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" /><span>Antes de confirmar, o sistema mostra quantos agendamentos serão encerrados. Os dias anteriores e os outros endereços continuam como estão.</span></div>
-          <div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => setShowDeleteLoteModal(false)} className="btn-secondary">Cancelar</button><button onClick={handleEndService} disabled={!endServiceData.client_id || saving} className="bg-danger text-white px-6 py-2.5 rounded-xl font-medium hover:bg-red-600 disabled:opacity-50">{saving ? 'Verificando...' : 'Encerrar Atendimento'}</button></div>
+          <div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => setShowDeleteLoteModal(false)} className="btn-secondary">Cancelar</button><button onClick={handleEndService} disabled={!endServiceData.client_id || saving} className="bg-danger text-white px-6 py-2.5 rounded-xl font-medium hover:bg-red-600 disabled:opacity-50">{saving ? 'Verificando...' : 'Encerrar Atend.'}</button></div>
         </div>
       </Modal>
 
