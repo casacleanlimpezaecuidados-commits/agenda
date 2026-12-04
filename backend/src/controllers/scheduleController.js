@@ -1,5 +1,38 @@
 const { Schedule, Client, Employee, History, Confirmation } = require('../config/database');
 
+// Status que NÃO contam como agendamento existente (para checar duplicidade)
+const IGNORED_FOR_DUPLICATE = ['cancelado_cliente', 'encerrado'];
+const ACTIVE_STATUSES = ['pendente', 'confirmado', 'em_andamento'];
+
+// Data de hoje no horário de Brasília (AAAA-MM-DD)
+function todayBR() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+}
+
+// O endereço é salvo como "Rua - Bairro - Cidade". Comparamos pela rua,
+// sem diferenciar maiúsculas/minúsculas e espaços extras.
+function streetKey(address) {
+  return (address || '').split(' - ')[0].trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatDateBR(date) {
+  const [y, m, d] = (date || '').split('-');
+  return d ? `${d}/${m}/${y}` : date;
+}
+
+// Procura agendamento já existente para o mesmo cliente, mesmo endereço e mesma data
+async function findDuplicate({ client_id, date, address, excludeId = null }) {
+  const query = { client_id, date, status: { $nin: IGNORED_FOR_DUPLICATE } };
+  if (excludeId) query._id = { $ne: excludeId };
+  const sameDay = await Schedule.find(query);
+  const key = streetKey(address);
+  return sameDay.find(s => streetKey(s.address) === key) || null;
+}
+
 const scheduleController = {
   // Listar agendamentos
   async list(req, res) {
@@ -53,13 +86,13 @@ const scheduleController = {
         return res.status(400).json({ error: 'Pelo menos um funcionário é necessário' });
       }
 
-      const duplicate = await Schedule.findOne({
-        client_id, date, start_time, address: address || '',
-        status: { $in: ['pendente', 'confirmado', 'em_andamento'] }
-      });
-
+      // Bloqueia duplicidade: mesmo cliente + mesmo endereço + mesma data
+      const duplicate = await findDuplicate({ client_id, date, address });
       if (duplicate) {
-        return res.status(409).json({ error: 'Já existe um agendamento para este cliente na mesma data, horário e endereço' });
+        return res.status(409).json({
+          error: `Já existe um agendamento para este cliente neste endereço no dia ${formatDateBR(date)} (${duplicate.start_time} às ${duplicate.end_time}). Nada foi criado.`,
+          existing_id: duplicate._id
+        });
       }
 
       const schedule = await Schedule.create({
@@ -102,8 +135,27 @@ const scheduleController = {
         return res.status(400).json({ error: 'Nenhuma data gerada. Verifique o período e dias selecionados.' });
       }
 
+      // Verifica quais datas já têm agendamento neste cliente + endereço
+      const existing = await Schedule.find({
+        client_id,
+        date: { $gte: generatedDates[0], $lte: generatedDates[generatedDates.length - 1] },
+        status: { $nin: IGNORED_FOR_DUPLICATE }
+      });
+      const key = streetKey(address);
+      const takenDates = new Set(existing.filter(s => streetKey(s.address) === key).map(s => s.date));
+
+      const datesToCreate = [...new Set(generatedDates)].filter(d => !takenDates.has(d));
+      const skippedDates = generatedDates.filter(d => takenDates.has(d));
+
+      if (datesToCreate.length === 0) {
+        return res.status(409).json({
+          error: `Todos os ${generatedDates.length} dias desse período já têm agendamento para este cliente neste endereço. Nada foi criado.`,
+          skipped: skippedDates.length
+        });
+      }
+
       const createdSchedules = [];
-      for (const date of generatedDates) {
+      for (const date of datesToCreate) {
         const schedule = await Schedule.create({
           client_id, employee_ids, date, start_time, end_time,
           service, address: address || '', notes: notes || '',
@@ -116,11 +168,16 @@ const scheduleController = {
       await History.create({
         user_id: req.user.id,
         action: 'criou_recorrencia',
-        new_value: `${client?.name || 'N/A'} - ${frequency} - ${createdSchedules.length} agendamentos`,
+        new_value: `${client?.name || 'N/A'} - ${frequency} - ${createdSchedules.length} agendamentos${skippedDates.length ? ` (${skippedDates.length} já existiam e foram pulados)` : ''}`,
         timestamp: new Date()
       });
 
-      return res.status(201).json({ schedules: createdSchedules, total_generated: createdSchedules.length });
+      return res.status(201).json({
+        schedules: createdSchedules,
+        total_generated: createdSchedules.length,
+        skipped: skippedDates.length,
+        skipped_dates: skippedDates
+      });
     } catch (error) {
       console.error('Erro ao criar recorrência:', error);
       return res.status(500).json({ error: error.message });
@@ -131,7 +188,7 @@ const scheduleController = {
   async updateStatus(req, res) {
     try {
       const { status } = req.body;
-      const validStatuses = ['pendente', 'confirmado', 'em_andamento', 'concluido', 'concluido_ressalva', 'cancelado_cliente', 'funcionario_faltou'];
+      const validStatuses = ['pendente', 'confirmado', 'em_andamento', 'concluido', 'concluido_ressalva', 'cancelado_cliente', 'funcionario_faltou', 'encerrado'];
 
       if (!validStatuses.includes(status)) {
         return res.status(400).json({ error: 'Status inválido' });
@@ -165,36 +222,111 @@ const scheduleController = {
   },
 
   // Substituir funcionário
+  // Troca o colaborador em TODOS os agendamentos futuros (de hoje em diante),
+  // em qualquer mês. Agendamentos passados ou já concluídos não são alterados.
+  // Se client_id for enviado, troca só nos agendamentos daquele cliente
+  // (e, se address for enviado, só naquele endereço).
   async replaceEmployee(req, res) {
     try {
-      const { old_employee_id, new_employee_id, start_date, end_date } = req.body;
+      // mode: 'one_day' = só um dia (falta/imprevisto) | 'permanent' = de hoje em diante
+      const { old_employee_id, new_employee_id, client_id, address, start_date, end_date, mode, date: oneDay, reason } = req.body;
 
       if (!old_employee_id || !new_employee_id) {
-        return res.status(400).json({ error: 'IDs obrigatórios' });
+        return res.status(400).json({ error: 'Selecione o funcionário atual e o novo funcionário' });
       }
 
-      let query = { employee_ids: old_employee_id };
-      if (start_date && end_date) query.date = { $gte: start_date, $lte: end_date };
+      if (old_employee_id.toString() === new_employee_id.toString()) {
+        return res.status(400).json({ error: 'O novo funcionário precisa ser diferente do atual' });
+      }
+
+      const today = todayBR();
+      const isOneDay = mode === 'one_day';
+      const targetDay = isOneDay ? (oneDay || today) : null;
+
+      if (isOneDay && targetDay < today) {
+        return res.status(400).json({ error: 'Não é possível substituir em um dia que já passou' });
+      }
+
+      const query = {
+        employee_ids: old_employee_id,
+        status: { $in: ACTIVE_STATUSES }
+      };
+      if (isOneDay) {
+        query.date = targetDay;
+      } else {
+        query.date = { $gte: start_date && start_date > today ? start_date : today };
+        if (end_date) query.date.$lte = end_date;
+      }
+      if (client_id) query.client_id = client_id;
+
+      if (address) {
+        // O endereço vem como "Rua - Bairro - Cidade"; comparamos pela rua
+        const street = address.split(' - ')[0].trim();
+        if (street) {
+          const escaped = street.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          query.address = { $regex: escaped, $options: 'i' };
+        }
+      }
 
       const schedules = await Schedule.find(query);
-      let updatedCount = 0;
 
+      if (schedules.length === 0) {
+        return res.status(404).json({
+          error: isOneDay
+            ? `Nenhum agendamento desse funcionário no dia ${formatDateBR(targetDay)} para os filtros escolhidos. Nada foi alterado.`
+            : 'Nenhum agendamento futuro encontrado com esse funcionário para os filtros escolhidos. Nada foi alterado.'
+        });
+      }
+
+      let updatedCount = 0;
       for (const schedule of schedules) {
-        schedule.employee_ids = schedule.employee_ids.map(id =>
-          id.toString() === old_employee_id.toString() ? new_employee_id : id
+        const ids = schedule.employee_ids.map(id =>
+          id.toString() === old_employee_id.toString() ? new_employee_id.toString() : id.toString()
         );
+        // Evita o mesmo funcionário duas vezes no mesmo agendamento
+        schedule.employee_ids = [...new Set(ids)];
+        schedule.updated_at = new Date();
         await schedule.save();
         updatedCount++;
       }
 
-      await History.create({
-        user_id: req.user.id,
-        action: 'substituiu_funcionario',
-        old_value: old_employee_id, new_value: new_employee_id,
-        timestamp: new Date()
-      });
+      const [oldEmp, newEmp, client] = await Promise.all([
+        Employee.findById(old_employee_id),
+        Employee.findById(new_employee_id),
+        client_id ? Client.findById(client_id) : null
+      ]);
 
-      return res.json({ message: 'Substituição realizada com sucesso', updated_schedules: updatedCount });
+      const oldName = oldEmp ? oldEmp.name : old_employee_id;
+      const newName = newEmp ? newEmp.name : new_employee_id;
+
+      if (isOneDay) {
+        // Registra no histórico de cada agendamento que foi uma substituição pontual (falta/imprevisto)
+        for (const schedule of schedules) {
+          await History.create({
+            schedule_id: schedule._id,
+            user_id: req.user.id,
+            action: 'substituicao_pontual',
+            old_value: oldName,
+            new_value: `${newName} - ${formatDateBR(targetDay)} - Motivo: ${reason || 'Falta/imprevisto'}`,
+            timestamp: new Date()
+          });
+        }
+      } else {
+        await History.create({
+          user_id: req.user.id,
+          action: 'substituicao_permanente',
+          old_value: oldName,
+          new_value: `${newName} - ${updatedCount} agendamento(s)${client ? ' - ' + client.name : ''}${address ? ' - ' + address : ''} (a partir de ${formatDateBR(today)})`,
+          timestamp: new Date()
+        });
+      }
+
+      return res.json({
+        message: 'Substituição realizada com sucesso',
+        updated_schedules: updatedCount,
+        mode: isOneDay ? 'one_day' : 'permanent',
+        from_date: isOneDay ? targetDay : today
+      });
     } catch (error) {
       console.error('Erro ao substituir:', error);
       return res.status(500).json({ error: error.message });
@@ -343,7 +475,8 @@ const scheduleController = {
       const statusLabels = {
         pendente: 'Pendente', confirmado: 'Confirmado', em_andamento: 'Em Andamento',
         concluido: 'Concluído', concluido_ressalva: 'Concluído c/ Ressalva',
-        cancelado_cliente: 'Cancelado pelo Cliente', funcionario_faltou: 'Funcionário Faltou'
+        cancelado_cliente: 'Cancelado pelo Cliente', funcionario_faltou: 'Funcionário Faltou',
+        encerrado: 'Atendimento Encerrado'
       };
 
       const summary = {
@@ -352,6 +485,7 @@ const scheduleController = {
         concluido_ressalva: schedules.filter(s => s.status === 'concluido_ressalva').length,
         cancelado_cliente: schedules.filter(s => s.status === 'cancelado_cliente').length,
         funcionario_faltou: schedules.filter(s => s.status === 'funcionario_faltou').length,
+        encerrado: schedules.filter(s => s.status === 'encerrado').length,
         outros: schedules.filter(s => ['pendente', 'confirmado', 'em_andamento'].includes(s.status)).length
       };
 
@@ -423,6 +557,24 @@ const scheduleController = {
       if (notes !== undefined) updateData.notes = notes;
       if (employee_ids) updateData.employee_ids = employee_ids;
 
+      // Se mudou a data ou o endereço, confere se não vai duplicar
+      if (date || address !== undefined) {
+        const current = await Schedule.findById(req.params.id);
+        if (!current) return res.status(404).json({ error: 'Agendamento não encontrado' });
+        const newDate = date || current.date;
+        const newAddress = address !== undefined ? address : current.address;
+        if (!IGNORED_FOR_DUPLICATE.includes(current.status) &&
+            (newDate !== current.date || streetKey(newAddress) !== streetKey(current.address))) {
+          const duplicate = await findDuplicate({ client_id: current.client_id, date: newDate, address: newAddress, excludeId: current._id });
+          if (duplicate) {
+            return res.status(409).json({
+              error: `Já existe um agendamento para este cliente neste endereço no dia ${formatDateBR(newDate)}. Nada foi alterado.`
+            });
+          }
+        }
+      }
+      updateData.updated_at = new Date();
+
       const schedule = await Schedule.findByIdAndUpdate(req.params.id, updateData, { new: true });
 
       if (!schedule) return res.status(404).json({ error: 'Agendamento não encontrado' });
@@ -492,6 +644,76 @@ const scheduleController = {
     }
   },
 
+  // Encerrar atendimento de um cliente em um ou mais endereços, a partir de uma data.
+  // Os agendamentos NÃO são apagados: ficam com status 'encerrado' (registro de quem e quando).
+  // Agendamentos anteriores à data e os outros endereços não são alterados.
+  // Envie preview: true para só contar, sem alterar nada.
+  async endService(req, res) {
+    try {
+      const { client_id, addresses, end_date, preview } = req.body;
+
+      if (!client_id) return res.status(400).json({ error: 'Selecione o cliente' });
+
+      const today = todayBR();
+      const fromDate = end_date || today;
+      if (fromDate < today) {
+        return res.status(400).json({ error: 'A data de encerramento não pode ser no passado' });
+      }
+
+      const query = {
+        client_id,
+        date: { $gte: fromDate },
+        status: { $in: ACTIVE_STATUSES }
+      };
+
+      const list = Array.isArray(addresses) ? addresses.filter(Boolean) : [];
+      if (list.length > 0) {
+        query.$or = list.map(addr => {
+          const street = addr.split(' - ')[0].trim();
+          return { address: { $regex: '^\\s*' + escapeRegex(street), $options: 'i' } };
+        });
+      }
+
+      const schedules = await Schedule.find(query);
+
+      if (preview) {
+        return res.json({ count: schedules.length, from_date: fromDate });
+      }
+
+      if (schedules.length === 0) {
+        return res.status(404).json({ error: 'Nenhum agendamento futuro encontrado para este cliente/endereço. Nada foi alterado.' });
+      }
+
+      const now = new Date();
+      for (const schedule of schedules) {
+        schedule.previous_status = schedule.status;
+        schedule.status = 'encerrado';
+        schedule.ended_at = now;
+        schedule.ended_by = req.user.id;
+        schedule.updated_at = now;
+        await schedule.save();
+      }
+
+      const client = await Client.findById(client_id);
+      await History.create({
+        user_id: req.user.id,
+        action: 'encerrou_atendimento',
+        old_value: `${client?.name || client_id}${list.length ? ' - ' + list.join(' | ') : ' - todos os endereços'}`,
+        new_value: `${schedules.length} agendamento(s) encerrado(s) a partir de ${formatDateBR(fromDate)}`,
+        timestamp: now
+      });
+
+      return res.json({
+        message: `${schedules.length} agendamento(s) encerrado(s) a partir de ${formatDateBR(fromDate)}`,
+        ended_count: schedules.length,
+        from_date: fromDate
+      });
+    } catch (error) {
+      console.error('Erro ao encerrar atendimento:', error);
+      return res.status(500).json({ error: error.message });
+    }
+  },
+
   // Enviar agenda via WhatsApp
   async sendDailyScheduleWhatsApp(req, res) {
     try {
@@ -501,7 +723,8 @@ const scheduleController = {
         return res.status(400).json({ error: 'Data e telefones são obrigatórios' });
       }
 
-      const schedules = await Schedule.find({ date }).sort({ start_time: 1 });
+      // Atendimentos encerrados não entram na agenda enviada
+      const schedules = await Schedule.find({ date, status: { $ne: 'encerrado' } }).sort({ start_time: 1 });
 
       const enriched = await Promise.all(schedules.map(async (s) => {
         const client = await Client.findById(s.client_id);

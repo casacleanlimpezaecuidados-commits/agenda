@@ -5,7 +5,8 @@ import {
   XCircle, 
   AlertTriangle,
   UserX,
-  CalendarDays
+  CalendarDays,
+  Ban
 } from 'lucide-react';
 
 const statusConfig = {
@@ -43,6 +44,11 @@ const statusConfig = {
     label: 'Faltou',
     icon: UserX,
     className: 'badge-danger',
+  },
+  encerrado: {
+    label: 'Encerrado',
+    icon: Ban,
+    className: 'badge-danger opacity-70',
   },
 };
 

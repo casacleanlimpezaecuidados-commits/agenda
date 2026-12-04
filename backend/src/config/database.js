@@ -73,7 +73,11 @@ const scheduleSchema = new mongoose.Schema({
   created_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   created_at: { type: Date, default: Date.now },
   updated_at: { type: Date, default: Date.now },
-  recurring_template_id: mongoose.Schema.Types.ObjectId
+  recurring_template_id: mongoose.Schema.Types.ObjectId,
+  // Preenchidos quando o atendimento é encerrado (status 'encerrado')
+  ended_at: Date,
+  ended_by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  previous_status: String
 });
 
 const historySchema = new mongoose.Schema({

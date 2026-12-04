@@ -5,7 +5,7 @@ import StatusBadge from '../components/Common/StatusBadge';
 import {
   Plus, Repeat, UserCheck, Calendar, ChevronLeft, ChevronRight,
   Clock, MapPin, Users, Phone, X, RefreshCw, Trash2, Edit3,
-  Building2, CheckCircle2, AlertTriangle, CheckSquare, Square, ExternalLink,
+  Building2, CheckCircle2, AlertTriangle, CheckSquare, Square, ExternalLink, Ban,
 } from 'lucide-react';
 
 const WEEKDAYS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -29,7 +29,13 @@ const STATUS_OPTIONS = [
   { value: 'concluido_ressalva', label: 'Concluído c/ Ressalva' },
   { value: 'cancelado_cliente', label: 'Cancelado pelo Cliente' },
   { value: 'funcionario_faltou', label: 'Funcionário Faltou' },
+  { value: 'encerrado', label: 'Atendimento Encerrado' },
 ];
+
+// Data de hoje no horário de Brasília (AAAA-MM-DD)
+const todayBR = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+const fullAddress = (addr) => `${addr.street} - ${addr.neighborhood} - ${addr.city}`;
+const EMPTY_REPLACE = { client_id: '', address: '', old_employee_id: '', new_employee_id: '', mode: 'one_day', date: '', reason: '' };
 
 export default function Schedule() {
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -52,7 +58,8 @@ export default function Schedule() {
   const [showDeleteLoteModal, setShowDeleteLoteModal] = useState(false);
   const [showBulkStatusModal, setShowBulkStatusModal] = useState(false);
   const [showRecurrenceEditModal, setShowRecurrenceEditModal] = useState(false);
-  const [deleteLoteClientId, setDeleteLoteClientId] = useState('');
+  const [endServiceData, setEndServiceData] = useState({ client_id: '', addresses: [], end_date: '' });
+  const [endServiceAddresses, setEndServiceAddresses] = useState([]);
   const [selectedClientAddresses, setSelectedClientAddresses] = useState([]);
   const [editingSchedule, setEditingSchedule] = useState(null);
   const [selectedSchedules, setSelectedSchedules] = useState([]);
@@ -75,9 +82,7 @@ export default function Schedule() {
     service: 'Limpeza Comercial', address: '', notes: '',
   });
 
-  const [replaceData, setReplaceData] = useState({
-    client_id: '', address: '', old_employee_id: '', new_employee_id: '',
-  });
+  const [replaceData, setReplaceData] = useState({ ...EMPTY_REPLACE });
 
   const [statusData, setStatusData] = useState({ schedule_id: null, status: '' });
   const [quickReplaceData, setQuickReplaceData] = useState({
@@ -223,7 +228,9 @@ export default function Schedule() {
       setShowRecurringModal(false);
       resetRecurringForm();
       await loadSchedules();
-      showNotification(`✅ ${response.data.total_generated} agendamentos criados!`);
+      const skipped = response.data.skipped || 0;
+      showNotification(`✅ ${response.data.total_generated} agendamento(s) criado(s)!` +
+        (skipped > 0 ? ` ${skipped} dia(s) já tinham agendamento e foram pulados.` : ''));
     } catch (error) {
       showNotification('❌ Erro: ' + (error.response?.data?.error || error.message), 'error');
     } finally {
@@ -235,34 +242,33 @@ export default function Schedule() {
     e.preventDefault();
     setSaving(true);
     try {
+      // A troca é feita no servidor: vale para todos os agendamentos futuros,
+      // em qualquer mês (não só o mês aberto na tela). Passados/concluídos não mudam.
+      const isOneDay = replaceData.mode === 'one_day';
       const payload = {
         old_employee_id: replaceData.old_employee_id,
         new_employee_id: replaceData.new_employee_id,
+        mode: isOneDay ? 'one_day' : 'permanent',
       };
-      if (replaceData.client_id) {
-        const schedulesToUpdate = schedules.filter(s => {
-          const clientMatch = s.client_id === replaceData.client_id;
-          const employeeMatch = s.employee_ids?.includes(replaceData.old_employee_id);
-          const addressMatch = replaceData.address ? (s.address || '').includes(replaceData.address.split(' - ')[0]) : true;
-          return clientMatch && employeeMatch && addressMatch;
-        });
-        for (const schedule of schedulesToUpdate) {
-          const newEmployeeIds = schedule.employee_ids.map(id => 
-            id === replaceData.old_employee_id ? replaceData.new_employee_id : id
-          );
-          await api.put(`/schedules/${schedule._id}`, { employee_ids: newEmployeeIds });
-        }
-        showNotification(`✅ ${schedulesToUpdate.length} agendamentos atualizados!`);
-      } else {
-        const response = await api.post('/schedules/replace-employee', payload);
-        showNotification(`✅ ${response.data.updated_schedules} agendamentos atualizados!`);
+      if (isOneDay) {
+        payload.date = replaceData.date || todayBR();
+        payload.reason = replaceData.reason || 'Falta/imprevisto';
       }
+      if (replaceData.client_id) payload.client_id = replaceData.client_id;
+      if (replaceData.client_id && replaceData.address) payload.address = replaceData.address;
+
+      const response = await api.post('/schedules/replace-employee', payload);
+      const dayLabel = isOneDay ? new Date(payload.date + 'T12:00:00').toLocaleDateString('pt-BR') : '';
+      showNotification(isOneDay
+        ? `✅ Substituição só no dia ${dayLabel}: ${response.data.updated_schedules} agendamento(s) atualizado(s)!`
+        : `✅ Substituição permanente: ${response.data.updated_schedules} agendamento(s) atualizado(s) de hoje em diante!`);
+
       setShowReplaceModal(false);
-      setReplaceData({ client_id: '', address: '', old_employee_id: '', new_employee_id: '' });
+      setReplaceData({ ...EMPTY_REPLACE });
       setSelectedClientAddresses([]);
       await loadSchedules();
     } catch (error) {
-      showNotification('❌ Erro: ' + (error.response?.data?.error || error.message), 'error');
+      showNotification('❌ ' + (error.response?.data?.error || error.message), 'error');
     } finally {
       setSaving(false);
     }
@@ -377,19 +383,55 @@ export default function Schedule() {
     }
   };
 
-  const handleDeleteByClient = async () => {
-    if (confirm('Excluir TODOS os agendamentos pendentes deste cliente?')) {
-      setSaving(true);
-      try {
-        const response = await api.delete(`/schedules/client/${deleteLoteClientId}`);
-        setShowDeleteLoteModal(false);
-        await loadSchedules();
-        showNotification(`✅ ${response.data.deleted_count} agendamentos excluídos!`);
-      } catch (error) {
-        showNotification('❌ Erro: ' + (error.response?.data?.error || error.message), 'error');
-      } finally {
-        setSaving(false);
+  const openEndServiceModal = () => {
+    setEndServiceData({ client_id: '', addresses: [], end_date: todayBR() });
+    setEndServiceAddresses([]);
+    setShowDeleteLoteModal(true);
+  };
+
+  const toggleEndServiceAddress = (addr) => {
+    const list = endServiceData.addresses;
+    setEndServiceData({
+      ...endServiceData,
+      addresses: list.includes(addr) ? list.filter(a => a !== addr) : [...list, addr],
+    });
+  };
+
+  // Encerrar atendimento: marca como "encerrado" (não apaga) os agendamentos
+  // do cliente nos endereços escolhidos, a partir da data escolhida.
+  const handleEndService = async () => {
+    if (!endServiceData.client_id) return;
+    if (endServiceAddresses.length > 0 && endServiceData.addresses.length === 0) {
+      showNotification('❌ Marque pelo menos um endereço', 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      const payload = {
+        client_id: endServiceData.client_id,
+        addresses: endServiceData.addresses,
+        end_date: endServiceData.end_date || todayBR(),
+      };
+      const preview = await api.post('/schedules/end-service', { ...payload, preview: true });
+      const count = preview.data.count;
+      const dayLabel = new Date(payload.end_date + 'T12:00:00').toLocaleDateString('pt-BR');
+      if (count === 0) {
+        showNotification('❌ Nenhum agendamento futuro encontrado para este cliente/endereço.', 'error');
+        return;
       }
+      const clientName = clients.find(c => c._id === payload.client_id)?.name || 'este cliente';
+      const where = payload.addresses.length > 0 ? `\nEndereço(s): ${payload.addresses.map(a => a.split(' - ')[0]).join(', ')}` : '\nTodos os endereços';
+      if (!confirm(`Encerrar atendimento de ${clientName}?${where}\n\n${count} agendamento(s) a partir de ${dayLabel} ficarão marcados como "Encerrado".\nOs agendamentos anteriores e os outros endereços não serão alterados.`)) {
+        return;
+      }
+      const response = await api.post('/schedules/end-service', payload);
+      setShowDeleteLoteModal(false);
+      await loadSchedules();
+      showNotification(`✅ ${response.data.message}`);
+    } catch (error) {
+      showNotification('❌ ' + (error.response?.data?.error || error.message), 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -505,6 +547,7 @@ export default function Schedule() {
       pendente: '#EAB308', confirmado: '#22C55E', em_andamento: '#3B82F6',
       concluido: '#10B981', concluido_ressalva: '#F59E0B',
       cancelado_cliente: '#EF4444', funcionario_faltou: '#DC2626',
+      encerrado: '#9CA3AF',
     };
     return colors[status] || '#6B7280';
   };
@@ -552,7 +595,7 @@ export default function Schedule() {
           <button onClick={() => setShowRecurringModal(true)} className="btn-success flex items-center gap-2 h-10 whitespace-nowrap">
             <Repeat className="w-4 h-4 flex-shrink-0" /> Agenda Recorrente
           </button>
-          <button onClick={() => { setSelectedClientAddresses([]); setReplaceData({ client_id: '', address: '', old_employee_id: '', new_employee_id: '' }); setShowReplaceModal(true); }} 
+          <button onClick={() => { setSelectedClientAddresses([]); setReplaceData({ ...EMPTY_REPLACE, date: todayBR() }); setShowReplaceModal(true); }} 
             className="bg-warning text-white px-4 h-10 rounded-xl font-medium hover:bg-amber-600 shadow-soft flex items-center gap-2 whitespace-nowrap transition-all duration-200">
             <UserCheck className="w-4 h-4 flex-shrink-0" /> Substituir Func.
           </button>
@@ -560,9 +603,9 @@ export default function Schedule() {
             className="bg-teal-600 text-white px-4 h-10 rounded-xl font-medium hover:bg-teal-700 shadow-soft flex items-center gap-2 whitespace-nowrap transition-all duration-200">
             <Edit3 className="w-4 h-4 flex-shrink-0" /> Alterar Dias de Atend.
           </button>
-          <button onClick={() => setShowDeleteLoteModal(true)} 
+          <button onClick={openEndServiceModal} 
             className="bg-danger text-white px-4 h-10 rounded-xl font-medium hover:bg-red-600 shadow-soft flex items-center gap-2 whitespace-nowrap transition-all duration-200">
-            <Trash2 className="w-4 h-4 flex-shrink-0" /> Excluir em Lote
+            <Ban className="w-4 h-4 flex-shrink-0" /> Encerrar Atendimento
           </button>
           {selectedSchedules.length > 0 && (
             <button onClick={() => setShowBulkStatusModal(true)} 
@@ -709,11 +752,28 @@ export default function Schedule() {
       {/* MODAL SUBSTITUIR LOTE */}
       <Modal isOpen={showReplaceModal} onClose={() => { setShowReplaceModal(false); setSelectedClientAddresses([]); }} title="Substituir Funcionário" size="lg">
         <form onSubmit={handleReplaceEmployee} className="space-y-4">
-          <div className="bg-blue-50 p-4 rounded-xl text-sm text-blue-800">💡 <strong>Substituição em lote:</strong> Filtre por empresa e endereço.</div>
+          <div><label className="label-premium">Tipo de substituição *</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className={`flex items-start gap-3 p-3 border rounded-xl cursor-pointer hover:bg-gray-50 ${replaceData.mode === 'one_day' ? 'border-warning bg-amber-50' : 'border-gray-200'}`}>
+                <input type="radio" name="replace_mode" checked={replaceData.mode === 'one_day'} onChange={() => setReplaceData({...replaceData, mode: 'one_day', date: replaceData.date || todayBR()})} className="mt-0.5" />
+                <div><p className="text-sm font-medium text-gray-900">Só um dia</p><p className="text-xs text-gray-500">Falta ou imprevisto. Volta ao normal no dia seguinte.</p></div>
+              </label>
+              <label className={`flex items-start gap-3 p-3 border rounded-xl cursor-pointer hover:bg-gray-50 ${replaceData.mode === 'permanent' ? 'border-warning bg-amber-50' : 'border-gray-200'}`}>
+                <input type="radio" name="replace_mode" checked={replaceData.mode === 'permanent'} onChange={() => setReplaceData({...replaceData, mode: 'permanent'})} className="mt-0.5" />
+                <div><p className="text-sm font-medium text-gray-900">Permanente</p><p className="text-xs text-gray-500">De hoje em diante, em todos os meses.</p></div>
+              </label>
+            </div>
+          </div>
+          {replaceData.mode === 'one_day' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div><label className="label-premium">Dia *</label><input type="date" value={replaceData.date || todayBR()} min={todayBR()} onChange={(e) => setReplaceData({...replaceData, date: e.target.value})} className="input-premium" required /></div>
+              <div><label className="label-premium">Motivo</label><select value={replaceData.reason} onChange={(e) => setReplaceData({...replaceData, reason: e.target.value})} className="select-premium"><option value="">Falta/imprevisto</option><option value="Falta do funcionário">Falta do funcionário</option><option value="Atestado médico">Atestado médico</option><option value="Folga">Folga</option><option value="Outro">Outro</option></select></div>
+            </div>
+          )}
           <div><label className="label-premium">Empresa/Cliente (opcional)</label><select value={replaceData.client_id} onChange={(e) => { const clientId = e.target.value; setReplaceData({...replaceData, client_id: clientId, address: ''}); if (clientId) { const client = clients.find(c => c._id === clientId); setSelectedClientAddresses(client?.addresses?.length > 0 ? client.addresses : []); } else { setSelectedClientAddresses([]); }}} className="select-premium"><option value="">Todos os clientes</option>{clients.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}</select></div>
           {selectedClientAddresses.length > 0 && replaceData.client_id && <div><label className="label-premium">Endereço (opcional)</label><select value={replaceData.address} onChange={(e) => setReplaceData({...replaceData, address: e.target.value})} className="select-premium"><option value="">Todos</option>{selectedClientAddresses.map((addr, idx) => <option key={idx} value={`${addr.street} - ${addr.neighborhood} - ${addr.city}`}>{addr.street}</option>)}</select></div>}
           <div className="grid grid-cols-2 gap-4"><div><label className="label-premium">Func. Atual *</label><select value={replaceData.old_employee_id} onChange={(e) => setReplaceData({...replaceData, old_employee_id: e.target.value})} className="select-premium" required><option value="">Selecionar...</option>{employees.map(emp => <option key={emp._id} value={emp._id}>{emp.name}</option>)}</select></div><div><label className="label-premium">Novo Func. *</label><select value={replaceData.new_employee_id} onChange={(e) => setReplaceData({...replaceData, new_employee_id: e.target.value})} className="select-premium" required><option value="">Selecionar...</option>{employees.filter(e => e._id !== replaceData.old_employee_id).map(emp => <option key={emp._id} value={emp._id}>{emp.name}</option>)}</select></div></div>
-          <div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => { setShowReplaceModal(false); setSelectedClientAddresses([]); }} className="btn-secondary">Cancelar</button><button type="submit" disabled={saving} className="bg-warning text-white px-6 py-2.5 rounded-xl font-medium hover:bg-amber-600">{saving ? 'Substituindo...' : 'Substituir em Lote'}</button></div>
+          <div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => { setShowReplaceModal(false); setSelectedClientAddresses([]); }} className="btn-secondary">Cancelar</button><button type="submit" disabled={saving} className="bg-warning text-white px-6 py-2.5 rounded-xl font-medium hover:bg-amber-600">{saving ? 'Substituindo...' : (replaceData.mode === 'one_day' ? 'Substituir só neste dia' : 'Substituir permanente')}</button></div>
         </form>
       </Modal>
 
@@ -746,9 +806,31 @@ export default function Schedule() {
         {editingSchedule && (<form onSubmit={handleUpdateSchedule} className="space-y-4"><div className="bg-gray-50 p-4 rounded-xl"><p className="text-sm font-medium text-gray-900">{editingSchedule.client_name}</p></div><div className="grid grid-cols-3 gap-4"><div><label className="label-premium">Data *</label><input type="date" value={editingSchedule.date || ''} onChange={(e) => setEditingSchedule({...editingSchedule, date: e.target.value})} className="input-premium" required /></div><div><label className="label-premium">Início *</label><input type="time" value={editingSchedule.start_time || ''} onChange={(e) => setEditingSchedule({...editingSchedule, start_time: e.target.value})} className="input-premium" required /></div><div><label className="label-premium">Fim *</label><input type="time" value={editingSchedule.end_time || ''} onChange={(e) => setEditingSchedule({...editingSchedule, end_time: e.target.value})} className="input-premium" required /></div></div><div><label className="label-premium">Serviço *</label><select value={editingSchedule.service || ''} onChange={(e) => setEditingSchedule({...editingSchedule, service: e.target.value})} className="select-premium" required>{SERVICE_TYPES.map(type => <option key={type} value={type}>{type}</option>)}</select></div><div><label className="label-premium">Endereço *</label><input type="text" value={editingSchedule.address || ''} onChange={(e) => setEditingSchedule({...editingSchedule, address: e.target.value})} className="input-premium" required /></div><div><label className="label-premium">Observações</label><textarea value={editingSchedule.notes || ''} onChange={(e) => setEditingSchedule({...editingSchedule, notes: e.target.value})} className="textarea-premium" rows={2} /></div><div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => setShowEditModal(false)} className="btn-secondary">Cancelar</button><button type="submit" disabled={saving} className="btn-primary">{saving ? 'Salvando...' : 'Salvar Alterações'}</button></div></form>)}
       </Modal>
 
-      {/* MODAL EXCLUIR EM LOTE */}
-      <Modal isOpen={showDeleteLoteModal} onClose={() => setShowDeleteLoteModal(false)} title="Excluir Agendamentos em Lote" size="sm">
-        <div className="space-y-4"><p className="text-sm text-gray-600">Selecione o cliente para excluir todos os agendamentos pendentes.</p><div><label className="label-premium">Cliente *</label><select value={deleteLoteClientId} onChange={(e) => setDeleteLoteClientId(e.target.value)} className="select-premium" required><option value="">Selecionar cliente...</option>{clients.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}</select></div><div className="bg-red-50 p-3 rounded-xl text-xs text-red-700 flex items-start gap-2"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" /><span>Esta ação <strong>não pode ser desfeita</strong>.</span></div><div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => setShowDeleteLoteModal(false)} className="btn-secondary">Cancelar</button><button onClick={handleDeleteByClient} disabled={!deleteLoteClientId || saving} className="bg-danger text-white px-6 py-2.5 rounded-xl font-medium hover:bg-red-600">{saving ? 'Excluindo...' : 'Excluir Todos'}</button></div></div>
+      {/* MODAL ENCERRAR ATENDIMENTO */}
+      <Modal isOpen={showDeleteLoteModal} onClose={() => setShowDeleteLoteModal(false)} title="Encerrar Atendimento" size="md">
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600">Encerra o atendimento do cliente nos endereços escolhidos, a partir da data escolhida. Os agendamentos <strong>não são apagados</strong>: ficam registrados como "Encerrado".</p>
+          <div><label className="label-premium">Cliente *</label>
+            <select value={endServiceData.client_id} onChange={(e) => { const clientId = e.target.value; const client = clients.find(c => c._id === clientId); setEndServiceAddresses(client?.addresses?.length > 0 ? client.addresses : []); setEndServiceData({ ...endServiceData, client_id: clientId, addresses: [] }); }} className="select-premium" required>
+              <option value="">Selecionar cliente...</option>{clients.map(c => <option key={c._id} value={c._id}>{c.name}</option>)}
+            </select>
+          </div>
+          {endServiceAddresses.length > 0 && (
+            <div><label className="label-premium">Endereço(s) a encerrar *</label>
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {endServiceAddresses.map((addr, idx) => { const value = fullAddress(addr); const checked = endServiceData.addresses.includes(value); return (
+                  <label key={idx} className={`flex items-start gap-3 p-3 border rounded-xl cursor-pointer hover:bg-gray-50 ${checked ? 'border-danger bg-red-50' : 'border-gray-200'}`}>
+                    <input type="checkbox" checked={checked} onChange={() => toggleEndServiceAddress(value)} className="mt-0.5 rounded" />
+                    <div className="flex-1"><p className="text-sm font-medium text-gray-900">{addr.street}</p><p className="text-xs text-gray-500">{addr.neighborhood} - {addr.city}</p></div>
+                  </label>
+                ); })}
+              </div>
+            </div>
+          )}
+          <div><label className="label-premium">Encerrar a partir de *</label><input type="date" value={endServiceData.end_date} min={todayBR()} onChange={(e) => setEndServiceData({ ...endServiceData, end_date: e.target.value })} className="input-premium" required /></div>
+          <div className="bg-amber-50 p-3 rounded-xl text-xs text-amber-700 flex items-start gap-2"><AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" /><span>Antes de confirmar, o sistema mostra quantos agendamentos serão encerrados. Os dias anteriores e os outros endereços continuam como estão.</span></div>
+          <div className="flex justify-end gap-3 pt-4 border-t"><button type="button" onClick={() => setShowDeleteLoteModal(false)} className="btn-secondary">Cancelar</button><button onClick={handleEndService} disabled={!endServiceData.client_id || saving} className="bg-danger text-white px-6 py-2.5 rounded-xl font-medium hover:bg-red-600 disabled:opacity-50">{saving ? 'Verificando...' : 'Encerrar Atendimento'}</button></div>
+        </div>
       </Modal>
 
       {/* MODAL ALTERAR STATUS */}

@@ -15,6 +15,7 @@ const {
   update,
   remove,
   removeByClient,
+  endService,
   sendDailyScheduleWhatsApp
 } = require('../controllers/scheduleController');
 
@@ -28,6 +29,7 @@ router.post('/replace-employee', roleMiddleware('admin', 'supervisor'), replaceE
 router.post('/replace-employee-permanent', roleMiddleware('admin', 'supervisor'), replaceEmployeePermanent);
 router.post('/update-recurrence-days', roleMiddleware('admin', 'supervisor'), updateRecurrenceDays);
 router.post('/send-whatsapp', roleMiddleware('admin', 'supervisor'), sendDailyScheduleWhatsApp);
+router.post('/end-service', roleMiddleware('admin', 'supervisor'), endService);
 router.delete('/client/:client_id', roleMiddleware('admin', 'supervisor'), removeByClient);
 router.get('/:id', getById);
 router.put('/:id', roleMiddleware('admin', 'supervisor'), update);
